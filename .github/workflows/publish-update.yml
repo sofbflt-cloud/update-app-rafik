@@ -167,8 +167,8 @@ jobs:
           candidates = list(parser.links)
 
           patterns = [
-              r"https?:\\?/\\?/download[0-9a-z.-]*\\.mediafire\\.com/[^\\s\"'<>]+",
-              r"https?:\\?/\\?/download\\.mediafire\\.com/[^\\s\"'<>]+",
+              r"https?://download[0-9a-z.-]*\.mediafire\.com/[^\s"'<>]+",
+              r"https?://download\.mediafire\.com/[^\s"'<>]+",
           ]
           for pattern in patterns:
               candidates.extend(re.findall(pattern, normalized, flags=re.IGNORECASE))
