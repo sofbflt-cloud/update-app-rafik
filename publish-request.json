@@ -1,0 +1,10 @@
+{
+  "apk_source_url": "https://www.mediafire.com/file/ro7ciynwptm5n7j/RAFIQAK-Android1.2.5.apk/file",
+  "min_supported_version_code": 4200,
+  "force_update": false,
+  "release_notes": [
+    "إصلاح التحقق من توفر التحديثات عند غياب ملف الإصدار.",
+    "تحسين رسائل حالة التحديث والاتصال.",
+    "تحسينات عامة على الاستقرار."
+  ]
+}
