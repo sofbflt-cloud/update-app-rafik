@@ -133,9 +133,14 @@ jobs:
           else
             python3 - "$PAGE" "$WORK/direct-url.txt" <<'PY'
           from html.parser import HTMLParser
+          from html import unescape
           from pathlib import Path
+          import re
           import sys
           from urllib.parse import urlparse
+
+          page = Path(sys.argv[1]).read_text(encoding="utf-8", errors="ignore")
+          normalized = unescape(page).replace("\\/", "/").replace("\\u0026", "&")
 
           class MediaFireParser(HTMLParser):
               def __init__(self):
@@ -143,27 +148,60 @@ jobs:
                   self.links = []
               def handle_starttag(self, tag, attrs):
                   attrs = dict(attrs)
-                  if tag.lower() == "a" and attrs.get("id") == "downloadButton":
+                  for key, value in attrs.items():
+                      if not value:
+                          continue
+                      if key in ("href", "data-scrap-url", "data-download-url", "data-url"):
+                          if "mediafire.com" in value.lower():
+                              self.links.append(value)
+                  classes = attrs.get("class", "").lower()
+                  if tag.lower() == "a" and (
+                      attrs.get("id", "").lower() == "downloadbutton"
+                      or "download" in classes
+                  ):
                       self.links.append(attrs.get("href", ""))
-                  for key in ("data-scrap-url", "data-download-url"):
-                      value = attrs.get(key)
-                      if value:
-                          self.links.append(value)
 
           parser = MediaFireParser()
-          parser.feed(Path(sys.argv[1]).read_text(encoding="utf-8", errors="ignore"))
-          for value in parser.links:
-              if not value:
-                  continue
+          parser.feed(page)
+          parser.close()
+          candidates = list(parser.links)
+
+          patterns = [
+              r"https?:\\?/\\?/download[0-9a-z.-]*\\.mediafire\\.com/[^\\s\"'<>]+",
+              r"https?:\\?/\\?/download\\.mediafire\\.com/[^\\s\"'<>]+",
+          ]
+          for pattern in patterns:
+              candidates.extend(re.findall(pattern, normalized, flags=re.IGNORECASE))
+
+          seen = set()
+          for value in candidates:
+              value = unescape(value).replace("\\/", "/").replace("&amp;", "&").strip()
               if value.startswith("//"):
                   value = "https:" + value
+              value = value.rstrip("),;")
               parsed = urlparse(value)
               host = (parsed.hostname or "").lower()
-              if parsed.scheme == "https" and (host == "mediafire.com" or host.endswith(".mediafire.com")):
+              if (
+                  parsed.scheme == "https"
+                  and (host == "mediafire.com" or host.endswith(".mediafire.com"))
+                  and host != "www.mediafire.com"
+                  and "download" in host
+                  and value not in seen
+              ):
                   Path(sys.argv[2]).write_text(value, encoding="utf-8")
+                  print("Resolved MediaFire file host:", host)
                   break
+              seen.add(value)
           else:
-              raise SystemExit("Could not resolve the MediaFire download button. Check that the shared file is public.")
+              title = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
+              print("MediaFire page bytes:", len(page))
+              print("MediaFire page title:", unescape(title.group(1)).strip() if title else "not found")
+              for marker in ("downloadButton", "download_url", "downloadUrl", "download", "error", "captcha"):
+                  positions = [m.start() for m in re.finditer(marker, page, re.I)]
+                  if positions:
+                      pos = positions[0]
+                      print(f"MediaFire diagnostic [{marker}]:", re.sub(r"\\s+", " ", page[max(0,pos-180):pos+420]))
+              raise SystemExit("Could not resolve a direct MediaFire download URL from the share page.")
           PY
             DIRECT_URL="$(cat "$WORK/direct-url.txt")"
             curl --fail --location --retry 3 --retry-delay 3 \
