@@ -301,6 +301,11 @@ jobs:
               hashlib.sha256(certificate.dump()).hexdigest()
               for certificate in certificates
           })
+          expected_certificate = "50cb735e3accb79ffdefdb7908b8274d7f94ec9a56cd3d24bf5a08444df4ae54"
+          if expected_certificate not in fingerprints:
+              raise SystemExit(
+                  "The APK signing certificate does not match the currently installed public application certificate."
+              )
           digest = hashlib.sha256()
           with apk_path.open("rb") as stream:
               for block in iter(lambda: stream.read(1024 * 1024), b""):
