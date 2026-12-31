@@ -140,7 +140,14 @@ jobs:
           source = urlparse(source_url)
           source_host = (source.hostname or "").lower()
           if source.scheme != "https":
-              raise SystemExit("The MediaFire source must use HTTPS.")
+              raise SystemExit("The APK source must use HTTPS.")
+
+          # A public GitHub release asset is already a direct file URL. The
+          # download step follows GitHub's redirect to its signed asset host.
+          if source_host in {"github.com", "www.github.com"} and "/releases/download/" in source.path:
+              direct_file.write_text(source_url, encoding="utf-8")
+              print("Using the supplied public release asset URL.")
+              raise SystemExit(0)
 
           # Already-resolved MediaFire download links can be used directly.
           if source_host.startswith("download") and source_host.endswith(".mediafire.com"):
