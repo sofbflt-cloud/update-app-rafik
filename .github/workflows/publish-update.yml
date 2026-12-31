@@ -1,0 +1,187 @@
+name: Publish app update
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Version shown to users, for example 1.2.4"
+        required: true
+        type: string
+      version_code:
+        description: "Android versionCode; must be greater than the published value"
+        required: true
+        type: string
+      apk_source_url:
+        description: "Direct HTTPS URL of the final universal APK"
+        required: true
+        type: string
+      min_supported_version_code:
+        description: "Minimum supported Android versionCode"
+        required: true
+        default: "0"
+        type: string
+      force_update:
+        description: "Require the update in the app when this version is detected"
+        required: true
+        default: false
+        type: boolean
+      release_notes:
+        description: "Release notes, one item per line"
+        required: false
+        default: "تحسين الأداء وإصلاح الأخطاء."
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: app-update-publishing
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Validate APK and publish update
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the distribution branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+
+      - name: Validate inputs and download APK
+        id: apk
+        shell: bash
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          APK_SOURCE_URL: ${{ inputs.apk_source_url }}
+          MIN_SUPPORTED_VERSION_CODE: ${{ inputs.min_supported_version_code }}
+        run: |
+          set -euo pipefail
+
+          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]] || {
+            echo "version_name must be a valid numeric version such as 1.2.4." >&2
+            exit 1
+          }
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || {
+            echo "version_code must be a positive integer." >&2
+            exit 1
+          }
+          [[ "$MIN_SUPPORTED_VERSION_CODE" =~ ^[0-9]+$ ]] || {
+            echo "min_supported_version_code must be a non-negative integer." >&2
+            exit 1
+          }
+          (( MIN_SUPPORTED_VERSION_CODE <= VERSION_CODE )) || {
+            echo "The minimum supported version cannot exceed the published version." >&2
+            exit 1
+          }
+          [[ "$APK_SOURCE_URL" == https://* ]] || {
+            echo "apk_source_url must use HTTPS." >&2
+            exit 1
+          }
+
+          CURRENT_CODE=0
+          if [[ -f update.json ]]; then
+            CURRENT_CODE="$(python3 -c 'import json; print(int(json.load(open("update.json", encoding="utf-8")).get("versionCode", 0)))')"
+          fi
+          (( VERSION_CODE > CURRENT_CODE )) || {
+            echo "version_code ($VERSION_CODE) must be greater than the published versionCode ($CURRENT_CODE)." >&2
+            exit 1
+          }
+
+          mkdir -p "$RUNNER_TEMP/app-update"
+          APK_PATH="$RUNNER_TEMP/app-update/app-release.apk"
+          curl --fail --location --retry 3 --retry-delay 2 \
+            --connect-timeout 20 --max-time 900 \
+            --proto '=https' --proto-redir '=https' \
+            "$APK_SOURCE_URL" --output "$APK_PATH"
+
+          test -s "$APK_PATH"
+          APK_BYTES="$(stat -c '%s' "$APK_PATH")"
+          (( APK_BYTES > 1048576 )) || {
+            echo "Downloaded file is too small to be a valid application package." >&2
+            exit 1
+          }
+          unzip -tq "$APK_PATH" >/dev/null
+          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+
+          echo "path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "size=$APK_BYTES" >> "$GITHUB_OUTPUT"
+          echo "sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the APK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          APK_PATH: ${{ steps.apk.outputs.path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION_NAME}"
+          gh release create "$TAG" "$APK_PATH" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "رفيقك ${VERSION_NAME}" \
+            --notes "${RELEASE_NOTES:-تحديث جديد لتطبيق رفيقك.}"
+
+      - name: Generate the update manifest after the APK is available
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          MIN_SUPPORTED_VERSION_CODE: ${{ inputs.min_supported_version_code }}
+          FORCE_UPDATE: ${{ inputs.force_update }}
+          APK_SIZE_BYTES: ${{ steps.apk.outputs.size }}
+          APK_SHA256: ${{ steps.apk.outputs.sha256 }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          version_name = os.environ["VERSION_NAME"].strip()
+          version_code = int(os.environ["VERSION_CODE"])
+          min_supported = int(os.environ["MIN_SUPPORTED_VERSION_CODE"])
+          notes = [
+              line.strip().lstrip("-• ").strip()
+              for line in os.environ.get("RELEASE_NOTES", "").splitlines()
+              if line.strip()
+          ]
+          tag = f"v{version_name}"
+          manifest = {
+              "schemaVersion": 1,
+              "appId": "com.saip.awan",
+              "versionCode": version_code,
+              "versionName": version_name,
+              "apkUrl": (
+                  f"https://github.com/{os.environ['REPOSITORY']}"
+                  f"/releases/download/{tag}/app-release.apk"
+              ),
+              "apkSizeBytes": int(os.environ["APK_SIZE_BYTES"]),
+              "sha256": os.environ["APK_SHA256"].lower(),
+              "minSupportedVersionCode": min_supported,
+              "forceUpdate": os.environ["FORCE_UPDATE"].lower() == "true",
+              "releaseNotes": notes,
+              "publishedAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+          }
+          Path("update.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Publish update.json last
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update.json
+          git commit -m "Publish update manifest for v${{ inputs.version_name }}"
+          git push origin "HEAD:${{ github.event.repository.default_branch }}"
