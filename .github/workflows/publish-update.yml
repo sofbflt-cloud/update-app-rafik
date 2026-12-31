@@ -195,7 +195,7 @@ jobs:
           version_name = apk.get_androidversion_name()
           if app_id != "com.saip.awan":
               raise SystemExit(f"This APK belongs to a different application: {app_id}")
-          if not re.fullmatch(r"[0-9]+\\.[0-9]+\\.[0-9]+(?:[+-][A-Za-z0-9.-]+)?", version_name or ""):
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[+-][A-Za-z0-9.-]+)?", version_name or ""):
               raise SystemExit("The APK versionName is not a supported release version.")
           if version_code <= 4201:
               raise SystemExit(
@@ -217,13 +217,13 @@ jobs:
                   digest.update(block)
 
           with output_path.open("a", encoding="utf-8") as out:
-              out.write(f"application_id={app_id}\\n")
-              out.write(f"version_code={version_code}\\n")
-              out.write(f"version_name={version_name}\\n")
-              out.write(f"apk_path={apk_path}\\n")
-              out.write(f"apk_size={apk_path.stat().st_size}\\n")
-              out.write(f"apk_sha256={digest.hexdigest()}\\n")
-              out.write(f"signing_certificate_sha256={','.join(fingerprints)}\\n")
+              out.write(f"application_id={app_id}\n")
+              out.write(f"version_code={version_code}\n")
+              out.write(f"version_name={version_name}\n")
+              out.write(f"apk_path={apk_path}\n")
+              out.write(f"apk_size={apk_path.stat().st_size}\n")
+              out.write(f"apk_sha256={digest.hexdigest()}\n")
+              out.write(f"signing_certificate_sha256={','.join(fingerprints)}\n")
           print(f"Validated APK: {app_id} {version_name} ({version_code})")
           print("Signing certificate SHA-256: " + ", ".join(fingerprints))
           PY
