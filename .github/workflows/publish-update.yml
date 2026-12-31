@@ -353,14 +353,29 @@ jobs:
         run: |
           set -euo pipefail
           TAG="v${VERSION_NAME}"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          RELEASES="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100")"
+          RELEASE_ID="$(printf '%s' "$RELEASES" | jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag) | .id' | head -n 1)"
+
+          if [[ -n "$RELEASE_ID" && "$RELEASE_ID" != "null" ]]; then
             gh release upload "$TAG" "$APK_PATH" --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" "$APK_PATH" \
               --repo "$GITHUB_REPOSITORY" \
               --title "رفيقك ${VERSION_NAME}" \
               --notes "إصدار جديد من تطبيق رفيقك."
+            RELEASES="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100")"
+            RELEASE_ID="$(printf '%s' "$RELEASES" | jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag) | .id' | head -n 1)"
           fi
+
+          [[ -n "$RELEASE_ID" && "$RELEASE_ID" != "null" ]] || {
+            echo "The release record could not be located after asset upload." >&2
+            exit 1
+          }
+
+          # Draft releases have no public tag/download URL until published.
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F draft=false \
+            -f name="رفيقك ${VERSION_NAME}" >/dev/null
 
       - name: Verify release asset and generate update.json
         env:
