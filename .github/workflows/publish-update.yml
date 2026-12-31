@@ -176,7 +176,7 @@ jobs:
           (( BYTES > 1048576 )) || { echo "Downloaded APK is unexpectedly small." >&2; exit 1; }
 
           AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
-          BADGING="$("$AAPT" dump badging "$APK" | head -n 1)"
+          BADGING="$("$AAPT" dump badging "$APK" | sed -n '1p')"
           [[ "$BADGING" =~ package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)' ]] || {
             echo "Could not read Android package identity from the APK." >&2
             exit 1
@@ -195,6 +195,10 @@ jobs:
           }
           [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || {
             echo "The APK has an invalid versionCode." >&2
+            exit 1
+          }
+          (( VERSION_CODE > 4201 )) || {
+            echo "This APK is not newer than the installed 1.2.4 build (versionCode 4201)." >&2
             exit 1
           }
 
