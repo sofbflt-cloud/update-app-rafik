@@ -107,7 +107,7 @@ jobs:
               output.write(f"force={str(force).lower()}\n")
           PY
 
-      - name: Resolve MediaFire page and download the APK
+      - name: Resolve MediaFire session and download the APK
         id: download
         shell: bash
         env:
@@ -116,104 +116,149 @@ jobs:
           set -euo pipefail
           WORK="$RUNNER_TEMP/app-update"
           mkdir -p "$WORK"
-          PAGE="$WORK/source-page"
           APK="$WORK/app-release.apk"
 
-          curl --fail --location --retry 3 --retry-delay 2 \
-            --connect-timeout 20 --max-time 120 \
-            --proto '=https' --proto-redir '=https' \
-            "$SOURCE_URL" --output "$PAGE"
-
-          if python3 - "$PAGE" <<'PY'
-          import sys, zipfile
-          sys.exit(0 if zipfile.is_zipfile(sys.argv[1]) else 1)
-          PY
-          then
-            cp "$PAGE" "$APK"
-          else
-            python3 - "$PAGE" "$WORK/direct-url.txt" <<'PY'
-          from html.parser import HTMLParser
-          from html import unescape
-          from pathlib import Path
+          python - "$SOURCE_URL" "$WORK/direct-url.txt" <<'PY'
+          import http.cookiejar
+          import json
           import re
           import sys
+          import urllib.parse
+          import urllib.request
+          from pathlib import Path
           from urllib.parse import urlparse
 
-          page = Path(sys.argv[1]).read_text(encoding="utf-8", errors="ignore")
-          normalized = unescape(page).replace("\\/", "/").replace("\\u0026", "&")
+          source_url = sys.argv[1]
+          direct_file = Path(sys.argv[2])
+          base = "https://www.mediafire.com"
+          user_agent = (
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+              "AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/146.0.0.0 Safari/537.36"
+          )
 
-          class MediaFireParser(HTMLParser):
-              def __init__(self):
-                  super().__init__()
-                  self.links = []
-              def handle_starttag(self, tag, attrs):
-                  attrs = dict(attrs)
-                  for key, value in attrs.items():
-                      if not value:
-                          continue
-                      if key in ("href", "data-scrap-url", "data-download-url", "data-url"):
-                          if "mediafire.com" in value.lower():
-                              self.links.append(value)
-                  classes = attrs.get("class", "").lower()
-                  if tag.lower() == "a" and (
-                      attrs.get("id", "").lower() == "downloadbutton"
-                      or "download" in classes
-                  ):
-                      self.links.append(attrs.get("href", ""))
+          source = urlparse(source_url)
+          source_host = (source.hostname or "").lower()
+          if source.scheme != "https":
+              raise SystemExit("The MediaFire source must use HTTPS.")
 
-          parser = MediaFireParser()
-          parser.feed(page)
-          parser.close()
-          candidates = list(parser.links)
+          # Already-resolved MediaFire download links can be used directly.
+          if source_host.startswith("download") and source_host.endswith(".mediafire.com"):
+              direct_file.write_text(source_url, encoding="utf-8")
+              print("Using the supplied direct MediaFire download URL.")
+              raise SystemExit(0)
 
-          patterns = [
-              r"https?://download[0-9a-z.-]*\.mediafire\.com/[^\s\"<>]+",
-              r"https?://download\.mediafire\.com/[^\s\"<>]+",
-          ]
-          for pattern in patterns:
-              candidates.extend(re.findall(pattern, normalized, flags=re.IGNORECASE))
+          match = re.search(
+              r"mediafire\.com/(?:file|download)/([a-zA-Z0-9]{10,20})",
+              source_url,
+              re.IGNORECASE,
+          )
+          if not match:
+              raise SystemExit("Could not extract a MediaFire quick key from the supplied URL.")
+          quickkey = match.group(1)
 
-          seen = set()
-          for value in candidates:
-              value = unescape(value).replace("\\/", "/").replace("&amp;", "&").strip()
-              if value.startswith("//"):
-                  value = "https:" + value
-              value = value.rstrip("),;")
-              parsed = urlparse(value)
-              host = (parsed.hostname or "").lower()
-              if (
-                  parsed.scheme == "https"
-                  and (host == "mediafire.com" or host.endswith(".mediafire.com"))
-                  and host != "www.mediafire.com"
-                  and "download" in host
-                  and value not in seen
-              ):
-                  Path(sys.argv[2]).write_text(value, encoding="utf-8")
-                  print("Resolved MediaFire file host:", host)
-                  break
-              seen.add(value)
+          cookies = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(
+              urllib.request.HTTPCookieProcessor(cookies)
+          )
+
+          def request(url, data=None, headers=None, method=None):
+              request_headers = {
+                  "User-Agent": user_agent,
+                  "Accept": "text/html,application/json,*/*",
+                  "Accept-Language": "en-US,en;q=0.9",
+              }
+              if headers:
+                  request_headers.update(headers)
+              req = urllib.request.Request(
+                  url, data=data, headers=request_headers, method=method
+              )
+              with opener.open(req, timeout=60) as response:
+                  return response.read().decode("utf-8", "replace")
+
+          # This first request establishes the same MediaFire cookie session
+          # that issues the short-lived security token.
+          page_url = f"{base}/download/{quickkey}"
+          html = request(page_url, headers={"Referer": f"{base}/"})
+          token_match = re.search(
+              r'data-security-token="(eyJ[A-Za-z0-9_.-]{80,})"',
+              html,
+          )
+
+          direct_url = None
+          if token_match:
+              post_data = urllib.parse.urlencode(
+                  {"security_token": token_match.group(1)}
+              ).encode("utf-8")
+              response_text = request(
+                  f"{base}/download_link.php",
+                  data=post_data,
+                  method="POST",
+                  headers={
+                      "X-Requested-With": "XMLHttpRequest",
+                      "Content-Type": "application/x-www-form-urlencoded",
+                      "Referer": page_url,
+                  },
+              )
+              payload = json.loads(response_text)
+              if str(payload.get("result", "")).lower() == "success":
+                  direct_url = payload.get("download_url")
+              if not direct_url:
+                  raise SystemExit(
+                      "MediaFire refused the download token: "
+                      + str(payload.get("error_message") or payload)[:300]
+                  )
           else:
-              title = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
-              print("MediaFire page bytes:", len(page))
-              print("MediaFire page title:", unescape(title.group(1)).strip() if title else "not found")
-              for marker in ("downloadButton", "download_url", "downloadUrl", "download", "error", "captcha"):
-                  positions = [m.start() for m in re.finditer(marker, page, re.I)]
-                  if positions:
-                      pos = positions[0]
-                      print(f"MediaFire diagnostic [{marker}]:", re.sub(r"\s+", " ", page[max(0,pos-180):pos+420]))
-              raise SystemExit("Could not resolve a direct MediaFire download URL from the share page.")
+              # Large-file / traditional delivery pages can expose the signed
+              # URL directly in the download button instead of a security token.
+              patterns = (
+                  r'<a[^>]*id="downloadButton"[^>]*href="([^"]+)"',
+                  r'<a[^>]*href="([^"]+)"[^>]*id="downloadButton"',
+              )
+              for pattern in patterns:
+                  found = re.search(pattern, html, re.IGNORECASE | re.DOTALL)
+                  if found:
+                      direct_url = found.group(1)
+                      break
+              if not direct_url:
+                  title = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+                  raise SystemExit(
+                      "MediaFire did not provide a public download token or button. "
+                      "Page title: "
+                      + (title.group(1).strip() if title else "unknown")
+                  )
+
+          direct_url = (
+              str(direct_url)
+              .replace("\\/", "/")
+              .replace("&amp;", "&")
+              .strip()
+          )
+          direct = urlparse(direct_url)
+          direct_host = (direct.hostname or "").lower()
+          if (
+              direct.scheme != "https"
+              or not (direct_host == "mediafire.com" or direct_host.endswith(".mediafire.com"))
+              or not direct_host.startswith("download")
+          ):
+              raise SystemExit("MediaFire returned an unexpected download host.")
+          direct_file.write_text(direct_url, encoding="utf-8")
+          print(f"Resolved the public MediaFire download endpoint: {direct_host}")
           PY
-            DIRECT_URL="$(cat "$WORK/direct-url.txt")"
-            curl --fail --location --retry 3 --retry-delay 3 \
-              --connect-timeout 20 --max-time 900 \
-              --proto '=https' --proto-redir '=https' \
-              "$DIRECT_URL" --output "$APK"
-          fi
+
+          DIRECT_URL="$(cat "$WORK/direct-url.txt")"
+          curl --fail --location --retry 3 --retry-delay 3 \
+            --connect-timeout 20 --max-time 900 \
+            --proto '=https' --proto-redir '=https' \
+            "$DIRECT_URL" --output "$APK"
 
           test -s "$APK"
           unzip -tq "$APK" >/dev/null
           BYTES="$(stat -c '%s' "$APK")"
-          (( BYTES > 1048576 )) || { echo "Downloaded APK is unexpectedly small." >&2; exit 1; }
+          (( BYTES > 1048576 )) || {
+            echo "Downloaded APK is unexpectedly small." >&2
+            exit 1
+          }
 
           python - "$APK" "$GITHUB_OUTPUT" <<'PY'
           import hashlib
